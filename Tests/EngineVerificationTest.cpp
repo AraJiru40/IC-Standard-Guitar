@@ -328,6 +328,7 @@ int main()
         engine.prepare(sr, 256);
         icguitar::EngineParams params;
         params.articulationMode = static_cast<int>(icguitar::ArticulationMode::AutoStrum);
+        params.rootCC = 80;
         params.cc80Invert = false;
 
         juce::AudioBuffer<float> block(2, 256);
@@ -428,7 +429,101 @@ int main()
 
         std::cout << "[6/6] CC#80 root-button mute & polarity inversion verified.\n";
     }
-
+    for (int mode : {0, 6, 7})
+    {
+        icguitar::EngineParams p;
+        p.articulationMode = mode;
+        p.ambience = 0;
+        juce::AudioBuffer<float> b(2, 256);
+        p.muteDelayMs = 0; // v1.2 immediate damping
+        for (int cc = 80; cc <= 90; ++cc)
+        {
+            engine.reset();
+            p.rootCC = cc;
+            juce::MidiBuffer m;
+            m.addEvent(juce::MidiMessage::controllerEvent(1, cc, 127), 0);
+            m.addEvent(juce::MidiMessage::controllerEvent(16, 15, 18), 1);
+            m.addEvent(juce::MidiMessage::controllerEvent(16, 15, 0), 2);
+            m.addEvent(juce::MidiMessage::noteOn(1, 55, (juce::uint8)100), 3);
+            engine.renderBlock(b, m, p);
+            if (engine.getLastCc80Value() != 127 || engine.isCc80MuteActive()) return 11;
+            m.clear();
+            for (int i = 0; i < 10; ++i) engine.renderBlock(b, m, p);
+            const float before = b.getMagnitude(0, 256);
+            m.addEvent(juce::MidiMessage::controllerEvent(1, cc, 0), 0);
+            engine.renderBlock(b, m, p);
+            m.clear();
+            for (int i = 0; i < 24; ++i) engine.renderBlock(b, m, p);
+            if (!engine.isCc80MuteActive() || before < 0.001f || b.getMagnitude(0, 256) > before * 0.01f) return 12;
+            engine.reset();
+            m.addEvent(juce::MidiMessage::noteOn(1, 55, (juce::uint8)100), 0);
+            m.addEvent(juce::MidiMessage::controllerEvent(1, cc, 0), 0);
+            engine.renderBlock(b, m, p);
+            if (engine.getLastTriggeredArticulation() != (mode == 7 ? icguitar::Articulation::MuteDown
+                                                                   : icguitar::Articulation::FingerMute)) return 13;
+            p.rootCC = cc == 90 ? 80 : cc + 1;
+            engine.renderBlock(b, m, p);
+            if (engine.hasReceivedCc80() || engine.isCc80MuteActive()) return 14;
+        }
+    }
+    std::cout << "Root CC 80-90, damping, channel 16, simultaneous notes and reassignment passed.\n";
+    // Compare identical samples across independently prepared engines.
+    for (int mode : {0, 6, 7})
+    {
+        const int off = 3017;
+        const auto run = [&](int delay, int release, int repress, bool cut)
+        {
+            icguitar::GuitarSynthEngine e(bank);
+            e.prepare(sr, 256);
+            icguitar::EngineParams p;
+            p.articulationMode = mode;
+            p.ambience = 0;
+            p.muteDelayMs = delay;
+            p.muteReleaseMs = release;
+            std::vector<float> samples;
+            juce::AudioBuffer<float> b(2, 256);
+            for (int t = 0; t < 18000; t += 256)
+            {
+                juce::MidiBuffer midi;
+                auto add = [&](int at, const juce::MidiMessage& msg)
+                {
+                    if (at >= t && at < t + 256) midi.addEvent(msg, at - t);
+                };
+                add(0, juce::MidiMessage::controllerEvent(1, 85, 127));
+                add(1, juce::MidiMessage::noteOn(1, 55, (juce::uint8)100));
+                add(off, juce::MidiMessage::controllerEvent(1, 85, 0));
+                if (repress > 0)
+                    add(off + repress, juce::MidiMessage::controllerEvent(1, 85, 127));
+                if (cut)
+                    add(off + 1764, juce::MidiMessage::noteOn(1, 62, (juce::uint8)100));
+                e.renderBlock(b, midi, p);
+                samples.insert(samples.end(), b.getReadPointer(0), b.getReadPointer(0) + 256);
+            }
+            return samples;
+        };
+        const auto held = run(500, 65, 0, false);
+        const auto stopped = run(120, 65, 0, false);
+        const auto changed = run(120, 65, 3528, false);
+        const auto shortTail = run(120, 20, 0, false);
+        const auto longTail = run(120, 500, 0, false);
+        const auto cut = run(120, 65, 0, true);
+        const auto energy = [](const auto& x, int start)
+        {
+            double sum = 0;
+            for (int i = start; i < start + 512; ++i) sum += x[i] * x[i];
+            return sum;
+        };
+        if (held != changed || !std::equal(held.begin(), held.begin() + off + 5292, stopped.begin())
+            || energy(stopped, 14500) > energy(held, 14500) * 0.001
+            || energy(shortTail, 9800) >= energy(stopped, 9800)
+            || energy(longTail, 14500) <= energy(stopped, 14500)
+            || cut != run(40, 65, 0, true) || cut == run(120, 65, 0, false))
+        {
+            std::cerr << "Mute delay regression in mode " << mode << "\n";
+            return 15;
+        }
+    }
+    std::cout << "80 ms chord change, 120 ms hold, 40 ms cutting and release range passed.\n";
     std::cout << "ALL VERIFICATION CHECKS PASSED.\n";
     return 0;
 }

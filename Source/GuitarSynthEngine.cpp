@@ -73,6 +73,7 @@ void GuitarSynthEngine::reset()
         f.reset();
 
     reverb.reset();
+    muteDue = -1;
     sustainPedalDown = false;
     cc80Received = false;
     lastCc80Value = 127;
@@ -436,6 +437,28 @@ void GuitarSynthEngine::allVoicesFadeOut()
     }
 }
 
+static bool usesRootCC(const EngineParams& params) noexcept
+{
+    const auto mode = static_cast<ArticulationMode>(params.articulationMode);
+    return mode == ArticulationMode::AutoStrum || mode == ArticulationMode::Cc80FingerMute
+        || mode == ArticulationMode::Cc80PalmMute;
+}
+
+void GuitarSynthEngine::dampRootVoices(const EngineParams& params)
+{
+    muteDue = -1;
+    const float seconds = params.muteReleaseMs * 0.001f;
+    const float coeff = std::exp(-4.6051702f / (seconds * static_cast<float>(hostSampleRate)));
+    for (auto& v : voices)
+    {
+        if (!v.active || (v.articulation != Articulation::SusDown && v.articulation != Articulation::SusUp))
+            continue;
+        const bool alreadyReleasing = v.inRelease;
+        beginVoiceRelease(v, nullptr, params, totalSamplesRendered);
+        v.releaseCoeff = alreadyReleasing ? juce::jmin(v.releaseCoeff, coeff) : coeff;
+    }
+}
+
 void GuitarSynthEngine::handleMidiMessage(const juce::MidiMessage& msg,
                                           const BankData* bank,
                                           const EngineParams& params,
@@ -443,6 +466,8 @@ void GuitarSynthEngine::handleMidiMessage(const juce::MidiMessage& msg,
 {
     if (msg.isNoteOn())
     {
+        if (muteDue >= 0) // Cutting takes priority over the chord-change grace period.
+            dampRootVoices(params);
         triggerNoteOn(msg.getChannel(), msg.getNoteNumber(), msg.getVelocity(), bank, params, eventSampleTime);
     }
     else if (msg.isNoteOff())
@@ -460,7 +485,7 @@ void GuitarSynthEngine::handleMidiMessage(const juce::MidiMessage& msg,
                 releasePedalVoices(bank, params, eventSampleTime);
             sustainPedalDown = nowDown;
         }
-        else if (cc == 80) // InstaChord Root Button Hold / Mute Control
+        else if (cc == selectedCC) // InstaChord Root Button Hold / Mute Control
         {
             cc80Received = true;
             lastCc80Value = val;
@@ -468,9 +493,18 @@ void GuitarSynthEngine::handleMidiMessage(const juce::MidiMessage& msg,
             telemetryLastCc80Value.store(val, std::memory_order_relaxed);
             const bool rootHeld = params.cc80Invert ? (val < 64) : (val >= 64);
             telemetryCc80MuteActive.store(!rootHeld, std::memory_order_relaxed);
+            if (rootHeld || !usesRootCC(params))
+                muteDue = -1;
+            else if (muteDue < 0)
+            {
+                muteDue = eventSampleTime + juce::roundToInt(hostSampleRate * params.muteDelayMs / 1000.0);
+                if (muteDue == eventSampleTime)
+                    dampRootVoices(params);
+            }
         }
         else if (cc == 120 || cc == 123) // All Sound Off / All Notes Off
         {
+            muteDue = -1;
             sustainPedalDown = false;
             if (cc == 120)
             {
@@ -513,6 +547,17 @@ void GuitarSynthEngine::renderBlock(juce::AudioBuffer<float>& outputBuffer,
     updateMasterToneEq(params.toneEq);
     updateReverbParams(params.ambience);
 
+    if (selectedCC != params.rootCC || !usesRootCC(params) ||
+        (params.cc80Invert ? lastCc80Value < 64 : lastCc80Value >= 64))
+        muteDue = -1;
+
+    if (selectedCC != params.rootCC)
+    {
+        selectedCC = params.rootCC;
+        cc80Received = false;
+        telemetryCc80Received.store(false, std::memory_order_relaxed);
+        telemetryLastCc80Value.store(-1, std::memory_order_relaxed);
+    }
     if (cc80Received)
     {
         const bool rootHeld = params.cc80Invert ? (lastCc80Value < 64) : (lastCc80Value >= 64);
@@ -619,20 +664,47 @@ void GuitarSynthEngine::renderBlock(juce::AudioBuffer<float>& outputBuffer,
         totalSamplesRendered += chunkLength;
     };
 
-    int cursor = 0;
-    for (const auto metadata : midiMessages)
+    // Split only when a deadline falls inside a span without MIDI events.
+    auto renderSpan = [&](int start, int length)
     {
-        const int eventSample = juce::jlimit(0, numSamples - 1, metadata.samplePosition);
+        if (muteDue >= 0 && muteDue < totalSamplesRendered + length)
+        {
+            const int offset = static_cast<int>(muteDue - totalSamplesRendered);
+            renderChunk(start, offset);
+            dampRootVoices(params);
+            start += offset;
+            length -= offset;
+        }
+        renderChunk(start, length);
+    };
+
+    int cursor = 0;
+    for (auto first = midiMessages.begin(); first != midiMessages.end();)
+    {
+        const int position = (*first).samplePosition;
+        const int eventSample = juce::jlimit(0, numSamples - 1, position);
         if (eventSample > cursor)
         {
-            renderChunk(cursor, eventSample - cursor);
+            renderSpan(cursor, eventSample - cursor);
             cursor = eventSample;
         }
-        handleMidiMessage(metadata.getMessage(), bank, params, totalSamplesRendered);
+        // Apply root controls before simultaneous notes, without allocating a buffer.
+        auto end = first;
+        while (end != midiMessages.end() && (*end).samplePosition == position)
+            ++end;
+        for (bool controlsFirst : { true, false })
+            for (auto it = first; it != end; ++it)
+            {
+                const auto m = *it;
+                const bool root = m.numBytes == 3 && (m.data[0] & 0xf0) == 0xb0 && m.data[1] == selectedCC;
+                if (root == controlsFirst)
+                    handleMidiMessage(m.getMessage(), bank, params, totalSamplesRendered);
+            }
+        first = end;
     }
 
     if (cursor < numSamples)
-        renderChunk(cursor, numSamples - cursor);
+        renderSpan(cursor, numSamples - cursor);
 
     // Master output stage: Tone EQ, Output Gain, Studio Ambience, Soft Limiter
     const float outGain = juce::Decibels::decibelsToGain(params.outputGainDb);

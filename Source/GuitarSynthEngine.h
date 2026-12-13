@@ -33,6 +33,9 @@ struct EngineParams
     float toneEq = 0.60f;            // 0..1 (pickup/body EQ character)
     float ambience = 0.18f;          // 0..1 (studio body room reverb)
     float outputGainDb = 2.0f;       // -12..+12 dB
+    int muteDelayMs = 120;
+    int muteReleaseMs = 65;
+    int rootCC = 85;
     bool cc80Invert = false;         // false: >=64 Sus / <64 Mute, true: <64 Sus / >=64 Mute
 };
 
@@ -155,6 +158,9 @@ private:
 
     // MIDI controller state
     bool sustainPedalDown = false;
+    void dampRootVoices(const EngineParams&);
+    juce::int64 muteDue = -1;
+    int selectedCC = 85;
     bool cc80Received = false;
     int lastCc80Value = 127;
     float pitchBendSemitones = 0.0f;

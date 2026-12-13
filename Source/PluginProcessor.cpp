@@ -19,6 +19,9 @@ ICStandardGuitarProcessor::ICStandardGuitarProcessor()
     toneEqParam = apvts.getRawParameterValue("toneEq");
     ambienceParam = apvts.getRawParameterValue("ambience");
     outputGainParam = apvts.getRawParameterValue("outputGain");
+    muteDelayParam = apvts.getRawParameterValue("muteDelay");
+    muteReleaseParam = apvts.getRawParameterValue("muteRelease");
+    rootCCParam = apvts.getRawParameterValue("rootCC");
     cc80InvertParam = apvts.getRawParameterValue("cc80Invert");
 
     pendingRequests.reserve(16);
@@ -77,8 +80,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout ICStandardGuitarProcessor::c
             "Palm Mute",
             "Finger Mute",
             "Velocity Switch",
-            "IC CC#80 Auto (Sus / Finger Mute)",
-            "IC CC#80 Auto (Sus / Palm Mute)"
+            "IC CC Auto (Sus / Finger Mute)",
+            "IC CC Auto (Sus / Palm Mute)"
         },
         0));
 
@@ -105,8 +108,16 @@ juce::AudioProcessorValueTreeState::ParameterLayout ICStandardGuitarProcessor::c
 
     params.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID("cc80Invert", 1),
-        "CC#80 Polarity Invert",
+        "CC Polarity Invert",
         false));
+
+    params.push_back(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID("rootCC", 2), "Root CC", 80, 90, 85));
+
+    params.push_back(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID("muteDelay", 3), "Mute Delay (ms)", 0, 500, 120));
+    params.push_back(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID("muteRelease", 3), "Mute Release (ms)", 20, 500, 65));
 
     return { params.begin(), params.end() };
 }
@@ -149,6 +160,9 @@ icguitar::EngineParams ICStandardGuitarProcessor::readParams() const noexcept
     p.toneEq = toneEqParam != nullptr ? toneEqParam->load() : 0.60f;
     p.ambience = ambienceParam != nullptr ? ambienceParam->load() : 0.18f;
     p.outputGainDb = outputGainParam != nullptr ? outputGainParam->load() : 2.0f;
+    p.muteDelayMs = static_cast<int>(muteDelayParam->load());
+    p.muteReleaseMs = static_cast<int>(muteReleaseParam->load());
+    p.rootCC = static_cast<int>(rootCCParam->load());
     p.cc80Invert = cc80InvertParam != nullptr ? (cc80InvertParam->load() >= 0.5f) : false;
 
     if (lastAuditionModeOverride >= 0)

@@ -132,13 +132,18 @@ ICStandardGuitarEditor::ICStandardGuitarEditor(ICStandardGuitarProcessor& p)
     articulationBox.addItem(juce::String::fromUTF8("Palm Mute (自動D/Uミュート)"), 4);
     articulationBox.addItem(juce::String::fromUTF8("Finger Mute (カッティング)"), 5);
     articulationBox.addItem(juce::String::fromUTF8("Velocity Switch (弱:Mute / 強:Sus)"), 6);
-    articulationBox.addItem(juce::String::fromUTF8("IC CC#80 Auto (Sus / Finger Mute)"), 7);
-    articulationBox.addItem(juce::String::fromUTF8("IC CC#80 Auto (Sus / Palm Mute)"), 8);
+    articulationBox.addItem(juce::String::fromUTF8("IC CC Auto (Sus / Finger Mute)"), 7);
+    articulationBox.addItem(juce::String::fromUTF8("IC CC Auto (Sus / Palm Mute)"), 8);
     addAndMakeVisible(articulationBox);
 
     articulationAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
         audioProcessor.getAPVTS(), "articulationMode", articulationBox);
 
+    for (int cc = 80; cc <= 90; ++cc)
+        rootBox.addItem("CC#" + juce::String(cc), cc - 79);
+    addAndMakeVisible(rootBox);
+    rootAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
+        audioProcessor.getAPVTS(), "rootCC", rootBox);
     cc80InvertButton.setClickingTogglesState(true);
     addAndMakeVisible(cc80InvertButton);
     cc80InvertAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
@@ -160,6 +165,10 @@ ICStandardGuitarEditor::ICStandardGuitarEditor(ICStandardGuitarProcessor& p)
     setupKnob(releaseNoiseKnob, "releaseNoise",
               juce::String::fromUTF8("フレットノイズ"),
               [](double v) { return juce::String(juce::roundToInt(v * 100.0)) + "%"; });
+
+    auto ms = [](double v) { return juce::String(juce::roundToInt(v)) + " ms"; };
+    setupKnob(muteDelayKnob, "muteDelay", juce::String::fromUTF8("ミュート猶予"), ms);
+    setupKnob(muteReleaseKnob, "muteRelease", juce::String::fromUTF8("ミュート減衰"), ms);
 
     setupKnob(toneEqKnob, "toneEq",
               juce::String::fromUTF8("ギタートーン"),
@@ -322,7 +331,7 @@ void ICStandardGuitarEditor::paint(juce::Graphics& g)
     g.setFont(makeJpFont(11.5f, true));
     g.drawText(statusText, 300, 22, 254, 28, juce::Justification::centredLeft, true);
 
-    // Live MIDI, CC#80 & Strum badge
+    // Live MIDI, CC & Strum badge
     const auto& eng = audioProcessor.getEngine();
     const bool lastUp = eng.wasLastStrumUp();
     const int activeVoices = eng.getActiveVoiceCount();
@@ -347,17 +356,17 @@ void ICStandardGuitarEditor::paint(juce::Graphics& g)
     juce::Colour cc80Colour = kTextMuted;
     if (!cc80Recv)
     {
-        cc80Text = juce::String::fromUTF8("CC#80: 未受信(実音)");
+        cc80Text = rootBox.getText() + juce::String::fromUTF8(": 未受信(実音)");
         cc80Colour = kTextMuted;
     }
     else if (cc80Muted)
     {
-        cc80Text = juce::String::fromUTF8("CC#80: ミュートON (") + juce::String(cc80Val) + ")";
+        cc80Text = rootBox.getText() + juce::String::fromUTF8(": ミュートON (") + juce::String(cc80Val) + ")";
         cc80Colour = kAccentGold;
     }
     else
     {
-        cc80Text = juce::String::fromUTF8("CC#80: 実音ON (") + juce::String(cc80Val) + ")";
+        cc80Text = rootBox.getText() + juce::String::fromUTF8(": 実音ON (") + juce::String(cc80Val) + ")";
         cc80Colour = kAccentGreen;
     }
 
@@ -420,13 +429,16 @@ void ICStandardGuitarEditor::resized()
     const int row2H = 104;
     articulationLabel.setBounds(30, 290, 210, 18);
     articulationBox.setBounds(30, 312, 220, 30);
-    cc80InvertButton.setBounds(30, 350, 220, 28);
+    rootBox.setBounds(30, 350, 105, 28);
+    cc80InvertButton.setBounds(140, 350, 110, 28);
 
     const int rightStart = 266;
-    const int rightColW = (getWidth() - rightStart - 24) / 3;
-    layoutKnob(toneEqKnob,     { rightStart + rightColW * 0, row2Y, rightColW, row2H });
-    layoutKnob(ambienceKnob,   { rightStart + rightColW * 1, row2Y, rightColW, row2H });
-    layoutKnob(outputGainKnob, { rightStart + rightColW * 2, row2Y, rightColW, row2H });
+    const int rightColW = (getWidth() - rightStart - 24) / 5;
+    layoutKnob(muteDelayKnob, { rightStart, row2Y, rightColW, row2H });
+    layoutKnob(muteReleaseKnob, { rightStart + rightColW, row2Y, rightColW, row2H });
+    layoutKnob(toneEqKnob,     { rightStart + rightColW * 2, row2Y, rightColW, row2H });
+    layoutKnob(ambienceKnob,   { rightStart + rightColW * 3, row2Y, rightColW, row2H });
+    layoutKnob(outputGainKnob, { rightStart + rightColW * 4, row2Y, rightColW, row2H });
 
     // Bottom audition bar
     const int btnY = 410;
